@@ -1,0 +1,48 @@
+# AUTOCOMPTOIR V11.1 — anti-pause Supabase (offre gratuite : pause après 7 jours de faible activité).
+# Chaque jour, une lecture de la base avec la clé publique du site (celle de config.json, déjà publique).
+# La réponse n'est jamais affichée (le journal de ce dépôt public est visible de tous) : seulement le code HTTP.
+# Le 1er de chaque mois, un petit fichier est mis à jour : GitHub coupe les tâches programmées d'un dépôt
+# public après 60 jours sans activité.
+name: Anti-pause Supabase
+
+on:
+  schedule:
+    - cron: "17 23 * * *" # 23 h 17 UTC = 3 h 17 à La Réunion
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lecture de la base (réponse non affichée)
+        run: |
+          URL=$(jq -r .supabaseUrl config.json)
+          KEY=$(jq -r .supabaseKey config.json)
+          code=$(curl -s -o /dev/null -w "%{http_code}" --retry 3 --retry-delay 30 --retry-all-errors \
+            -X POST "$URL/rest/v1/rpc/api_staff_list" \
+            -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}')
+          echo "Réponse de Supabase : HTTP $code"
+          if [ "$code" != "200" ]; then
+            echo "::error::Supabase n'a pas répondu normalement (HTTP $code). Projet en pause ? Voir le tableau de bord Supabase."
+            exit 1
+          fi
+
+      - name: Activité mensuelle du dépôt (évite la coupure après 60 jours)
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+        run: |
+          if [ "$(date -u +%d)" = "01" ]; then
+            date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/battement.txt
+            git config user.name "anti-pause"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .github/battement.txt
+            git commit -m "Battement mensuel de la tâche anti-pause"
+            git push
+          else
+            echo "Pas le 1er du mois : rien à faire."
+          fi
