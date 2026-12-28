@@ -1,48 +1,76 @@
-# AUTOCOMPTOIR V11.1 — anti-pause Supabase (offre gratuite : pause après 7 jours de faible activité).
-# Chaque jour, une lecture de la base avec la clé publique du site (celle de config.json, déjà publique).
-# La réponse n'est jamais affichée (le journal de ce dépôt public est visible de tous) : seulement le code HTTP.
+# AUTOCOMPTOIR V11.1 — anti-pause Supabase (offre gratuite).
+# Supabase met en pause un projet gratuit sans « activité utilisateur suffisante sur la base » pendant une semaine ;
+# sa doc indique que « quelques requêtes par jour » suffisent en général. Une lecture par jour n'a pas suffi
+# (avertissement reçu le 27/12/2026 malgré 9 nuits réussies) : 3 lectures toutes les 2 heures depuis le 28/12.
+# Lecture avec la clé publique du site (config.json, déjà publique) ; la réponse n'est jamais affichée
+# (journal public) : seulement le code HTTP. En cas d'échec, un ticket (issue) est ouvert dans ce dépôt :
+# GitHub prévient alors le propriétaire par e-mail.
 # Le 1er de chaque mois, un petit fichier est mis à jour : GitHub coupe les tâches programmées d'un dépôt
 # public après 60 jours sans activité.
 name: Anti-pause Supabase
 
 on:
   schedule:
-    - cron: "17 23 * * *" # 23 h 17 UTC = 3 h 17 à La Réunion
+    - cron: "17 */2 * * *" # toutes les 2 heures (GitHub peut retarder une exécution de quelques heures)
   workflow_dispatch:
 
 permissions:
   contents: write
+  issues: write
+
+concurrency:
+  group: anti-pause
+  cancel-in-progress: false
 
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
 
-      - name: Lecture de la base (réponse non affichée)
+      - name: Lectures de la base (réponses non affichées)
         run: |
           URL=$(jq -r .supabaseUrl config.json)
           KEY=$(jq -r .supabaseKey config.json)
-          code=$(curl -s -o /dev/null -w "%{http_code}" --retry 3 --retry-delay 30 --retry-all-errors \
-            -X POST "$URL/rest/v1/rpc/api_staff_list" \
-            -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}')
-          echo "Réponse de Supabase : HTTP $code"
-          if [ "$code" != "200" ]; then
-            echo "::error::Supabase n'a pas répondu normalement (HTTP $code). Projet en pause ? Voir le tableau de bord Supabase."
+          ok=0
+          for i in 1 2 3; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --retry 3 --retry-delay 30 --retry-all-errors \
+              -X POST "$URL/rest/v1/rpc/api_staff_list" \
+              -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}')
+            echo "Lecture $i : HTTP $code"
+            if [ "$code" = "200" ]; then ok=$((ok+1)); fi
+            [ "$i" -lt 3 ] && sleep 40
+          done
+          echo "Lectures réussies : $ok sur 3"
+          if [ "$ok" -lt 1 ]; then
+            echo "::error::Supabase n'a pas répondu normalement. Projet en pause ? Voir le tableau de bord Supabase."
             exit 1
           fi
 
       - name: Activité mensuelle du dépôt (évite la coupure après 60 jours)
-        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'schedule'
         run: |
-          if [ "$(date -u +%d)" = "01" ]; then
+          jour=$(date -u +%Y-%m-%d)
+          if [ "$(date -u +%d)" = "01" ] && ! grep -q "^$jour" .github/battement.txt 2>/dev/null; then
             date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/battement.txt
             git config user.name "anti-pause"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add .github/battement.txt
             git commit -m "Battement mensuel de la tâche anti-pause"
-            git push
+            git pull --rebase -q origin main && git push
           else
-            echo "Pas le 1er du mois : rien à faire."
+            echo "Rien à faire."
+          fi
+
+      - name: Alerte par ticket si échec
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          titre="Anti-pause Supabase : la base ne répond plus"
+          if [ -z "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$titre in:title" --json number --jq '.[0].number')" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$titre" --body "Exécution en échec : $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+          Le projet Supabase est peut-être en pause. Ouvrir le tableau de bord Supabase, projet Autocomptoir, puis « Resume project » si besoin."
           fi
